@@ -8,16 +8,35 @@ const extractPrice = (text) => {
 };
 
 const scrapeProduct = async (url) => {
-  const browser = await chromium.launch({ headless: true });
+  console.log("[scraper] Attempting to launch Chromium...");
+
+  let browser;
+  try {
+    browser = await chromium.launch({
+      headless: true,
+      args: [
+        "--no-sandbox",
+        "--disable-setuid-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-gpu",
+        "--no-first-run",
+        "--no-zygote",
+        "--single-process",
+      ],
+    });
+    console.log("[scraper] Chromium launched successfully");
+  } catch (launchErr) {
+    console.error("[scraper] CHROMIUM LAUNCH FAILED:", launchErr.message);
+    throw new Error("Chromium launch failed: " + launchErr.message);
+  }
+
   const page = await browser.newPage({
     userAgent:
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
   });
 
   try {
-    // Use "domcontentloaded", NOT "networkidle" — sites like Amazon
-    // keep background requests running forever and networkidle
-    // would time out.
+    console.log("[scraper] Navigating to:", url);
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45000 });
     await page.waitForTimeout(3000);
 
@@ -34,31 +53,26 @@ const scrapeProduct = async (url) => {
         document.querySelector("title")?.innerText ||
         document.title;
 
-      // ---- IMAGE ----
       let image = getMeta("og:image");
       let imageVia = "og:image";
 
       if (!image) {
         const imageSelectors = [
-          "#landingImage", // Amazon main product image
-          "#imgBlkFront", // Amazon (books/some categories)
-          "img.a-dynamic-image", // Amazon
-          "img._396cs4", // Flipkart
-          "img._2r_T1I", // Flipkart (alt layout)
+          "#landingImage",
+          "#imgBlkFront",
+          "img.a-dynamic-image",
+          "img._396cs4",
+          "img._2r_T1I",
         ];
         for (const sel of imageSelectors) {
           const el = document.querySelector(sel);
           if (el) {
             image = el.getAttribute("src") || el.getAttribute("data-src");
-            if (image) {
-              imageVia = `selector: ${sel}`;
-              break;
-            }
+            if (image) { imageVia = `selector: ${sel}`; break; }
           }
         }
       }
 
-      // ---- PRICE ----
       let priceText =
         getMeta("product:price:amount") ||
         getMeta("og:price:amount") ||
@@ -67,10 +81,10 @@ const scrapeProduct = async (url) => {
 
       if (!priceText) {
         const priceSelectors = [
-          ".a-price .a-offscreen", // Amazon
-          "span.a-price-whole", // Amazon (older)
-          "div._30jeq7", // Flipkart (older layout)
-          "div.Nx9bqj", // Flipkart (newer layout)
+          ".a-price .a-offscreen",
+          "span.a-price-whole",
+          "div._30jeq7",
+          "div.Nx9bqj",
           "[class*='price']",
           "[id*='price']",
           "[data-price]",
@@ -87,8 +101,9 @@ const scrapeProduct = async (url) => {
 
       if (!priceText) {
         const priceRegex = /^[₹$]\s?[\d,]+(\.\d{1,2})?$/;
-        const candidates = Array.from(document.querySelectorAll("div, span, h1, h2, h3"))
-          .filter((el) => priceRegex.test(el.innerText?.trim() || ""));
+        const candidates = Array.from(
+          document.querySelectorAll("div, span, h1, h2, h3")
+        ).filter((el) => priceRegex.test(el.innerText?.trim() || ""));
         if (candidates.length > 0) {
           priceText = candidates[0].innerText;
           priceVia = "currency-pattern scan";
@@ -98,23 +113,23 @@ const scrapeProduct = async (url) => {
       return { title, image, imageVia, priceText, priceVia };
     });
 
-    // ---- DEBUG OUTPUT ----
     console.log("\n========== SCRAPER DEBUG ==========");
     console.log("URL:", url);
-    console.log("Title found:", data.title);
-    console.log("Image found:", data.image, `(via ${data.imageVia})`);
-    console.log("Raw priceText found:", JSON.stringify(data.priceText), `(via ${data.priceVia})`);
+    console.log("Title:", data.title);
+    console.log("Image:", data.image, `(via ${data.imageVia})`);
+    console.log("Price text:", JSON.stringify(data.priceText), `(via ${data.priceVia})`);
     console.log("Extracted price:", extractPrice(data.priceText));
     console.log("====================================\n");
 
-    // Safe debug file writes — never let this crash the scrape
-    try {
-      await page.screenshot({ path: "debug-screenshot.png", fullPage: false });
-      fs.writeFileSync("debug-page.html", await page.content());
-    } catch (debugErr) {
-      console.log("[scraper] Skipped debug file write:", debugErr.message);
+    // Only write debug files in local dev
+    if (process.env.NODE_ENV !== "production") {
+      try {
+        await page.screenshot({ path: "debug-screenshot.png", fullPage: false });
+        fs.writeFileSync("debug-page.html", await page.content());
+      } catch (debugErr) {
+        console.log("[scraper] Skipped debug file write:", debugErr.message);
+      }
     }
-    // ------------------------------------------------------
 
     return {
       productName: data.title?.trim() || "Unnamed Product",
@@ -123,6 +138,7 @@ const scrapeProduct = async (url) => {
     };
   } finally {
     await browser.close();
+    console.log("[scraper] Browser closed");
   }
 };
 

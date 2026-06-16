@@ -9,22 +9,33 @@ exports.addProduct = async (req, res) => {
     const { productUrl, targetPrice } = req.body;
 
     if (!productUrl || !targetPrice) {
-      return res.status(400).json({ message: "Product URL and target price are required" });
+      return res.status(400).json({
+        message: "Product URL and target price are required",
+      });
     }
 
     if (isNaN(targetPrice) || Number(targetPrice) <= 0) {
-      return res.status(400).json({ message: "Target price must be a positive number" });
+      return res.status(400).json({
+        message: "Target price must be a positive number",
+      });
     }
 
     let scraped;
+
     try {
       scraped = await scrapeProduct(productUrl);
     } catch (err) {
-      return res.status(400).json({ message: "Could not fetch product details. Please check the URL." });
+      console.error("[addProduct] Scraper threw:", err.message);
+
+      return res.status(400).json({
+        message: "Could not fetch product details. Please check the URL.",
+        detail: err.message,
+      });
     }
 
     const targetReachedNotified =
-      scraped.currentPrice !== null && scraped.currentPrice <= Number(targetPrice);
+      scraped.currentPrice !== null &&
+      scraped.currentPrice <= Number(targetPrice);
 
     const product = await Product.create({
       user: req.user._id,
@@ -34,10 +45,6 @@ exports.addProduct = async (req, res) => {
       image: scraped.image,
       currentPrice: scraped.currentPrice,
       lastChecked: new Date(),
-      // If the product already starts at/below target, mark as
-      // "notified" so we don't immediately spam an email the
-      // first time it's checked — the user just set this target
-      // themselves and already knows the price.
       targetReachedNotified,
     });
 
@@ -50,10 +57,14 @@ exports.addProduct = async (req, res) => {
 
     res.status(201).json(product);
   } catch (error) {
-    res.status(500).json({ message: "Server error", error: error.message });
+    console.error("[addProduct] Server error:", error);
+
+    res.status(500).json({
+      message: "Server error",
+      error: error.message,
+    });
   }
 };
-
 // ---------------- GET ALL PRODUCTS FOR USER ----------------
 exports.getProducts = async (req, res) => {
   try {
