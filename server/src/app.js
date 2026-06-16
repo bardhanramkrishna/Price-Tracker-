@@ -7,34 +7,28 @@ const adminRoutes = require("./routes/adminRoutes");
 
 const app = express();
 
-// Explicit allowed origins (your production domain + local dev)
-const allowedOrigins = [
-  process.env.CLIENT_URL,
-  "http://localhost:5173",
-  "http://localhost:5174",
-  "http://localhost:5175",
-].filter(Boolean);
-
 app.use(
   cors({
     origin: function (origin, callback) {
-      // Allow requests with no origin (e.g. curl, server-to-server, health checks)
+      // Allow requests with no origin (curl, Postman, server-to-server)
       if (!origin) return callback(null, true);
 
-      // Allow explicitly configured origins
-      if (allowedOrigins.includes(origin)) return callback(null, true);
-
-      // Allow ANY Vercel deployment (production + preview hashes)
-      // e.g. https://price-tracker-6wet-kx83qx4z2-naveens-projects-072bdd01.vercel.app
-      try {
-        const hostname = new URL(origin).hostname;
-        if (hostname.endsWith(".vercel.app")) {
-          return callback(null, true);
-        }
-      } catch (e) {
-        // invalid origin string — fall through to reject
+      // Allow localhost on any port (for local development)
+      if (origin.startsWith("http://localhost:")) {
+        return callback(null, true);
       }
 
+      // Allow ALL Vercel deployments — production + every preview hash
+      if (origin.endsWith(".vercel.app")) {
+        return callback(null, true);
+      }
+
+      // Allow your explicitly configured production domain
+      if (process.env.CLIENT_URL && origin === process.env.CLIENT_URL) {
+        return callback(null, true);
+      }
+
+      // Block everything else
       console.log("[CORS] Blocked origin:", origin);
       return callback(new Error("Not allowed by CORS: " + origin));
     },
@@ -50,7 +44,7 @@ app.use("/api/notifications", notificationRoutes);
 app.use("/api/admin", adminRoutes);
 
 app.get("/", (req, res) => {
-  res.send("Price Tracker API is running");
+  res.send("PriceWatch API is running");
 });
 
 app.get("/health", (req, res) => {
