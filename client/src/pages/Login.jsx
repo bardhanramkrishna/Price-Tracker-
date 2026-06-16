@@ -40,6 +40,7 @@ navigate("/dashboard");
             name="password"
             type="password"
             placeholder="Password"
+            autoComplete="current-password"
             onChange={handleChange}
             className="w-full p-3 rounded bg-slate-700 outline-none focus:ring-2 focus:ring-indigo-500"
             required
