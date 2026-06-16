@@ -1,7 +1,8 @@
-const { chromium } = require("playwright-extra");
-const StealthPlugin = require("playwright-extra-plugin-stealth");
+const { chromium } = require("playwright");
+const axios = require("axios");
+const cheerio = require("cheerio");
 
-chromium.use(StealthPlugin());
+// ─── Helpers ────────────────────────────────────────────────────────────────
 
 const extractPrice = (text) => {
   if (!text) return null;
@@ -9,8 +10,78 @@ const extractPrice = (text) => {
   return match ? parseFloat(match[1]) : null;
 };
 
-const scrapeProduct = async (url) => {
-  console.log("[scraper] Attempting to launch Chromium (stealth mode)...");
+const isAmazonUrl = (url) => {
+  try {
+    const hostname = new URL(url).hostname;
+    return hostname.includes("amazon.");
+  } catch {
+    return false;
+  }
+};
+
+// ─── Amazon scraper via ScraperAPI ──────────────────────────────────────────
+// ScraperAPI rotates residential IPs and handles CAPTCHAs for us.
+// Free tier: 1000 requests/month.
+
+const scrapeAmazon = async (url) => {
+  const apiKey = process.env.SCRAPER_API_KEY;
+
+  if (!apiKey) {
+    throw new Error(
+      "SCRAPER_API_KEY is not set. Add it to your environment variables."
+    );
+  }
+
+  console.log("[scraper] Using ScraperAPI for Amazon URL...");
+
+  const scraperUrl = `http://api.scraperapi.com?api_key=${apiKey}&url=${encodeURIComponent(url)}&country_code=in`;
+
+  const response = await axios.get(scraperUrl, { timeout: 60000 });
+  const html = response.data;
+  const $ = cheerio.load(html);
+
+  // Title
+  const title =
+    $("#productTitle").text().trim() ||
+    $("title").text().trim() ||
+    "Unnamed Product";
+
+  // Image
+  const image =
+    $("#landingImage").attr("src") ||
+    $("#imgBlkFront").attr("src") ||
+    $('meta[property="og:image"]').attr("content") ||
+    "";
+
+  // Price — try multiple Amazon price selectors
+  let priceText =
+    $(".a-price .a-offscreen").first().text().trim() ||
+    $("span.a-price-whole").first().text().trim() ||
+    $('meta[name="twitter:data1"]').attr("content") ||
+    $('meta[property="product:price:amount"]').attr("content") ||
+    "";
+
+  const currentPrice = extractPrice(priceText);
+
+  console.log("\n========== SCRAPER DEBUG (ScraperAPI) ==========");
+  console.log("URL:", url);
+  console.log("Title:", title);
+  console.log("Image:", image ? image.substring(0, 60) + "..." : "null");
+  console.log("Raw priceText:", JSON.stringify(priceText));
+  console.log("Extracted price:", currentPrice);
+  console.log("=================================================\n");
+
+  return {
+    productName: title,
+    image,
+    currentPrice,
+  };
+};
+
+// ─── Generic scraper via Playwright (Flipkart, Shopify, etc.) ───────────────
+
+const scrapeWithPlaywright = async (url) => {
+  console.log("[scraper] Using Playwright for non-Amazon URL...");
 
   let browser;
   try {
@@ -26,7 +97,6 @@ const scrapeProduct = async (url) => {
         "--single-process",
       ],
     });
-    console.log("[scraper] Chromium launched successfully");
   } catch (launchErr) {
     console.error("[scraper] CHROMIUM LAUNCH FAILED:", launchErr.message);
     throw new Error("Chromium launch failed: " + launchErr.message);
@@ -37,31 +107,9 @@ const scrapeProduct = async (url) => {
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
   });
 
-  // Set extra headers to look more like a real browser
-  await page.setExtraHTTPHeaders({
-    "Accept-Language": "en-IN,en;q=0.9",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-  });
-
   try {
-    console.log("[scraper] Navigating to:", url);
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45000 });
-    await page.waitForTimeout(4000);
-
-    const pageTitle = await page.title();
-    console.log("[scraper] Page title after load:", pageTitle);
-
-    // Detect if Amazon served a bot-check page
-    const isBotPage =
-      pageTitle.includes("Robot Check") ||
-      pageTitle.includes("CAPTCHA") ||
-      pageTitle === "Amazon.in" ||
-      pageTitle === "Amazon.com";
-
-    if (isBotPage) {
-      console.log("[scraper] Bot detection page served — Amazon blocked this request");
-      throw new Error("Amazon blocked this request (bot detection). Try again later or use a Flipkart URL.");
-    }
+    await page.waitForTimeout(3000);
 
     const data = await page.evaluate(() => {
       const getMeta = (name) => {
@@ -76,10 +124,7 @@ const scrapeProduct = async (url) => {
         document.querySelector("title")?.innerText ||
         document.title;
 
-      // ---- IMAGE ----
       let image = getMeta("og:image");
-      let imageVia = "og:image";
-
       if (!image) {
         const imageSelectors = [
           "#landingImage",
@@ -92,17 +137,15 @@ const scrapeProduct = async (url) => {
           const el = document.querySelector(sel);
           if (el) {
             image = el.getAttribute("src") || el.getAttribute("data-src");
-            if (image) { imageVia = `selector: ${sel}`; break; }
+            if (image) break;
           }
         }
       }
 
-      // ---- PRICE ----
       let priceText =
         getMeta("product:price:amount") ||
         getMeta("og:price:amount") ||
         getMeta("twitter:data1");
-      let priceVia = "meta tag";
 
       if (!priceText) {
         const priceSelectors = [
@@ -118,7 +161,6 @@ const scrapeProduct = async (url) => {
           const el = document.querySelector(sel);
           if (el && el.innerText && /\d/.test(el.innerText)) {
             priceText = el.innerText;
-            priceVia = `selector: ${sel}`;
             break;
           }
         }
@@ -129,22 +171,19 @@ const scrapeProduct = async (url) => {
         const candidates = Array.from(
           document.querySelectorAll("div, span, h1, h2, h3")
         ).filter((el) => priceRegex.test(el.innerText?.trim() || ""));
-        if (candidates.length > 0) {
-          priceText = candidates[0].innerText;
-          priceVia = "currency-pattern scan";
-        }
+        if (candidates.length > 0) priceText = candidates[0].innerText;
       }
 
-      return { title, image, imageVia, priceText, priceVia };
+      return { title, image, priceText };
     });
 
-    console.log("\n========== SCRAPER DEBUG ==========");
+    console.log("\n========== SCRAPER DEBUG (Playwright) ==========");
     console.log("URL:", url);
     console.log("Title:", data.title);
-    console.log("Image:", data.image, `(via ${data.imageVia})`);
-    console.log("Price text:", JSON.stringify(data.priceText), `(via ${data.priceVia})`);
+    console.log("Image:", data.image);
+    console.log("Price text:", JSON.stringify(data.priceText));
     console.log("Extracted price:", extractPrice(data.priceText));
-    console.log("====================================\n");
+    console.log("================================================\n");
 
     return {
       productName: data.title?.trim() || "Unnamed Product",
@@ -155,6 +194,15 @@ const scrapeProduct = async (url) => {
     await browser.close();
     console.log("[scraper] Browser closed");
   }
+};
+
+// ─── Main export — routes to the right scraper ──────────────────────────────
+
+const scrapeProduct = async (url) => {
+  if (isAmazonUrl(url)) {
+    return scrapeAmazon(url);
+  }
+  return scrapeWithPlaywright(url);
 };
 
 module.exports = scrapeProduct;
