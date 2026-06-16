@@ -1,5 +1,7 @@
-const { chromium } = require("playwright");
-const fs = require("fs");
+const { chromium } = require("playwright-extra");
+const StealthPlugin = require("playwright-extra-plugin-stealth");
+
+chromium.use(StealthPlugin());
 
 const extractPrice = (text) => {
   if (!text) return null;
@@ -8,7 +10,7 @@ const extractPrice = (text) => {
 };
 
 const scrapeProduct = async (url) => {
-  console.log("[scraper] Attempting to launch Chromium...");
+  console.log("[scraper] Attempting to launch Chromium (stealth mode)...");
 
   let browser;
   try {
@@ -32,13 +34,34 @@ const scrapeProduct = async (url) => {
 
   const page = await browser.newPage({
     userAgent:
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+  });
+
+  // Set extra headers to look more like a real browser
+  await page.setExtraHTTPHeaders({
+    "Accept-Language": "en-IN,en;q=0.9",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
   });
 
   try {
     console.log("[scraper] Navigating to:", url);
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45000 });
-    await page.waitForTimeout(3000);
+    await page.waitForTimeout(4000);
+
+    const pageTitle = await page.title();
+    console.log("[scraper] Page title after load:", pageTitle);
+
+    // Detect if Amazon served a bot-check page
+    const isBotPage =
+      pageTitle.includes("Robot Check") ||
+      pageTitle.includes("CAPTCHA") ||
+      pageTitle === "Amazon.in" ||
+      pageTitle === "Amazon.com";
+
+    if (isBotPage) {
+      console.log("[scraper] Bot detection page served — Amazon blocked this request");
+      throw new Error("Amazon blocked this request (bot detection). Try again later or use a Flipkart URL.");
+    }
 
     const data = await page.evaluate(() => {
       const getMeta = (name) => {
@@ -53,6 +76,7 @@ const scrapeProduct = async (url) => {
         document.querySelector("title")?.innerText ||
         document.title;
 
+      // ---- IMAGE ----
       let image = getMeta("og:image");
       let imageVia = "og:image";
 
@@ -73,6 +97,7 @@ const scrapeProduct = async (url) => {
         }
       }
 
+      // ---- PRICE ----
       let priceText =
         getMeta("product:price:amount") ||
         getMeta("og:price:amount") ||
@@ -120,16 +145,6 @@ const scrapeProduct = async (url) => {
     console.log("Price text:", JSON.stringify(data.priceText), `(via ${data.priceVia})`);
     console.log("Extracted price:", extractPrice(data.priceText));
     console.log("====================================\n");
-
-    // Only write debug files in local dev
-    if (process.env.NODE_ENV !== "production") {
-      try {
-        await page.screenshot({ path: "debug-screenshot.png", fullPage: false });
-        fs.writeFileSync("debug-page.html", await page.content());
-      } catch (debugErr) {
-        console.log("[scraper] Skipped debug file write:", debugErr.message);
-      }
-    }
 
     return {
       productName: data.title?.trim() || "Unnamed Product",
