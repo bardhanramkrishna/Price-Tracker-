@@ -6,31 +6,51 @@ const cheerio = require("cheerio");
 
 const extractPrice = (text) => {
   if (!text) return null;
-  const match = text.replace(/,/g, "").match(/(\d+(\.\d{1,2})?)/);
-  return match ? parseFloat(match[1]) : null;
+  const match = text.replace(/,/g, "").match(/[\d]+(\.\d{1,2})?/);
+  return match ? parseFloat(match[0]) : null;
 };
 
 const isAmazonUrl = (url) => {
   try {
     const hostname = new URL(url).hostname;
-    return hostname.includes("amazon.");
+    return hostname.includes("amazon.") || url.includes("amzn.in");
   } catch {
     return false;
   }
 };
 
-// ─── Amazon scraper via ScraperAPI ──────────────────────────────────────────
-// ScraperAPI rotates residential IPs and handles CAPTCHAs for us.
-// Free tier: 1000 requests/month.
+// ─── Expand short URLs (amzn.in) ────────────────────────────────────────────
 
-const scrapeAmazon = async (url) => {
+const expandUrl = async (url) => {
+  try {
+    const response = await axios.get(url, {
+      maxRedirects: 5,
+      timeout: 10000,
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+      },
+    });
+    const expanded = response.request?.res?.responseUrl || response.config?.url || url;
+    console.log("[scraper] Expanded URL:", expanded);
+    return expanded;
+  } catch (e) {
+    console.log("[scraper] Could not expand URL, using original:", e.message);
+    return url;
+  }
+};
+
+// ─── Amazon scraper via ScraperAPI ──────────────────────────────────────────
+
+const scrapeAmazon = async (rawUrl) => {
   const apiKey = process.env.SCRAPER_API_KEY;
 
   if (!apiKey) {
-    throw new Error(
-      "SCRAPER_API_KEY is not set. Add it to your environment variables."
-    );
+    throw new Error("SCRAPER_API_KEY is not set.");
   }
+
+  // Expand amzn.in short URLs
+  const url = rawUrl.includes("amzn.in") ? await expandUrl(rawUrl) : rawUrl;
 
   console.log("[scraper] Using ScraperAPI for Amazon URL...");
 
@@ -53,13 +73,24 @@ const scrapeAmazon = async (url) => {
     $('meta[property="og:image"]').attr("content") ||
     "";
 
-  // Price — try multiple Amazon price selectors
-  let priceText =
-    $(".a-price .a-offscreen").first().text().trim() ||
-    $("span.a-price-whole").first().text().trim() ||
-    $('meta[name="twitter:data1"]').attr("content") ||
-    $('meta[property="product:price:amount"]').attr("content") ||
-    "";
+  // Price — collect all .a-offscreen, use last one (MRP is first, deal price is last)
+  let priceText = "";
+  const allPrices = [];
+  $(".a-price .a-offscreen").each((_, el) => {
+    allPrices.push($(el).text().trim());
+  });
+
+  if (allPrices.length > 0) {
+    priceText = allPrices[allPrices.length - 1];
+  }
+
+  if (!priceText) {
+    priceText =
+      $('meta[property="product:price:amount"]').attr("content") ||
+      $("span.a-price-whole").first().text().trim() ||
+      $('meta[name="twitter:data1"]').attr("content") ||
+      "";
+  }
 
   const currentPrice = extractPrice(priceText);
 
@@ -67,18 +98,15 @@ const scrapeAmazon = async (url) => {
   console.log("URL:", url);
   console.log("Title:", title);
   console.log("Image:", image ? image.substring(0, 60) + "..." : "null");
+  console.log("All prices found:", allPrices);
   console.log("Raw priceText:", JSON.stringify(priceText));
   console.log("Extracted price:", currentPrice);
   console.log("=================================================\n");
 
-  return {
-    productName: title,
-    image,
-    currentPrice,
-  };
+  return { productName: title, image, currentPrice };
 };
 
-// ─── Generic scraper via Playwright (Flipkart, Shopify, etc.) ───────────────
+// ─── Generic scraper via Playwright (Flipkart, etc.) ────────────────────────
 
 const scrapeWithPlaywright = async (url) => {
   console.log("[scraper] Using Playwright for non-Amazon URL...");
@@ -92,9 +120,6 @@ const scrapeWithPlaywright = async (url) => {
         "--disable-setuid-sandbox",
         "--disable-dev-shm-usage",
         "--disable-gpu",
-        "--no-first-run",
-        "--no-zygote",
-        "--single-process",
       ],
     });
   } catch (launchErr) {
@@ -149,10 +174,17 @@ const scrapeWithPlaywright = async (url) => {
 
       if (!priceText) {
         const priceSelectors = [
-          ".a-price .a-offscreen",
-          "span.a-price-whole",
+          // Flipkart — discounted price (has BOTH classes, MRP only has Nx9bqj)
+          "div.Nx9bqj._4b5DiR",
+          "div.hl05eU div.Nx9bqj",
+          "div._30jeq7._16Jk6d",
+          // Flipkart fallbacks
           "div._30jeq7",
           "div.Nx9bqj",
+          // Amazon fallbacks
+          ".a-price .a-offscreen",
+          "span.a-price-whole",
+          // Generic
           "[class*='price']",
           "[id*='price']",
           "[data-price]",
@@ -196,7 +228,7 @@ const scrapeWithPlaywright = async (url) => {
   }
 };
 
-// ─── Main export — routes to the right scraper ──────────────────────────────
+// ─── Main export ─────────────────────────────────────────────────────────────
 
 const scrapeProduct = async (url) => {
   if (isAmazonUrl(url)) {
