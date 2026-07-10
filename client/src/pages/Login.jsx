@@ -32,6 +32,7 @@ navigate("/dashboard");
             name="email"
             type="email"
             placeholder="Email"
+            value={form.email}
             onChange={handleChange}
             className="w-full p-3 rounded bg-slate-700 outline-none focus:ring-2 focus:ring-indigo-500"
             required
@@ -41,6 +42,7 @@ navigate("/dashboard");
             type="password"
             placeholder="Password"
             autoComplete="current-password"
+            value={form.password}
             onChange={handleChange}
             className="w-full p-3 rounded bg-slate-700 outline-none focus:ring-2 focus:ring-indigo-500"
             required
