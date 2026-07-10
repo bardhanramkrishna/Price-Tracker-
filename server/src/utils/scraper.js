@@ -4,12 +4,15 @@ const cheerio = require("cheerio");
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
+
+
 const extractPrice = (text) => {
   if (!text) return null;
-  const match = text.replace(/,/g, "").match(/[\d]+(\.\d{1,2})?/);
-  return match ? parseFloat(match[0]) : null;
-};
 
+  text = text.replace(/[^\d.]/g, "");
+
+  return text ? parseFloat(text) : null;
+};
 const isAmazonUrl = (url) => {
   try {
     const hostname = new URL(url).hostname;
@@ -44,7 +47,7 @@ const expandUrl = async (url) => {
 
 const scrapeAmazon = async (rawUrl) => {
   const apiKey = process.env.SCRAPER_API_KEY;
-
+  console.log("API Key:", apiKey);
   if (!apiKey) {
     throw new Error("SCRAPER_API_KEY is not set.");
   }
@@ -74,23 +77,41 @@ const scrapeAmazon = async (rawUrl) => {
     "";
 
   // Price — collect all .a-offscreen, use last one (MRP is first, deal price is last)
-  let priceText = "";
-  const allPrices = [];
-  $(".a-price .a-offscreen").each((_, el) => {
-    allPrices.push($(el).text().trim());
-  });
+  // ---------------- ACTUAL AMAZON PRODUCT PRICE ----------------
+let priceText = "";
 
-  if (allPrices.length > 0) {
-    priceText = allPrices[allPrices.length - 1];
-  }
+// 1. New Amazon layout (BEST)
+priceText =
+  $(".priceToPay .a-offscreen").first().text().trim() ||
+  $(".apex-pricetopay-value .a-offscreen").first().text().trim() ||
+  $(".reinventPricePriceToPayMargin .a-offscreen").first().text().trim();
 
-  if (!priceText) {
-    priceText =
-      $('meta[property="product:price:amount"]').attr("content") ||
-      $("span.a-price-whole").first().text().trim() ||
-      $('meta[name="twitter:data1"]').attr("content") ||
-      "";
-  }
+// 2. Older Amazon layouts
+if (!priceText) {
+  priceText =
+    $("#corePrice_feature_div .a-offscreen").first().text().trim() ||
+    $("#corePriceDisplay_desktop_feature_div .a-offscreen")
+      .first()
+      .text()
+      .trim() ||
+    $("#apex_desktop .a-offscreen").first().text().trim() ||
+    $("#priceblock_ourprice").text().trim() ||
+    $("#priceblock_dealprice").text().trim();
+}
+
+// 3. Meta fallback
+if (!priceText) {
+  priceText =
+    $('meta[property="product:price:amount"]').attr("content") ||
+    $('meta[name="twitter:data1"]').attr("content") ||
+    "";
+}
+
+// Debug only
+const allPrices = [];
+$(".a-price .a-offscreen").each((_, el) => {
+  allPrices.push($(el).text().trim());
+});
 
   const currentPrice = extractPrice(priceText);
 
